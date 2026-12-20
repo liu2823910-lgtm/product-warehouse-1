@@ -20,11 +20,11 @@ sub load_db {
   return $raw ? $json->decode($raw) : {seq=>0,messages=>[],acks=>{}};
 }
 sub save_db { my ($db)=@_;
-  if (-e $dbfile) { open my $in,'<',$dbfile; open my $out,'>',$dbfile.'.bak';
+  for my $i (reverse 1..4) { rename $dbfile.'.bak.'.$i, $dbfile.'.bak.'.($i+1) if -e $dbfile.'.bak.'.$i; } rename $dbfile.'.bak', $dbfile.'.bak.1' if -e $dbfile.'.bak'; if (-e $dbfile) { open my $in,'<',$dbfile; open my $out,'>',$dbfile.'.bak';
     if ($in && $out) { local $/; my $r=<$in>; print $out $r if defined $r; }
     close $in if $in; close $out if $out; }
   open my $fh,'>',$dbfile.'.tmp' or die $!;
-  print $fh $json->encode($db); close $fh; rename $dbfile.'.tmp',$dbfile; }
+  print $fh $json->encode($db); $fh->flush; $fh->sync if $fh->can('sync'); close $fh; rename $dbfile.'.tmp',$dbfile; }
 sub audit { my ($event,$who,$detail)=@_;
   if (open my $fh,'>>',$auditfile) {
     print $fh $json->encode({ts=>time(),event=>$event,who=>$who,detail=>$detail})."\n";
@@ -53,7 +53,7 @@ while (my $c = $srv->accept) {
   my %q = map { my ($k,$v)=split /=/,$_,2; $k=>($v//'') } split /&/, $query;
   if ($method eq 'GET' && $route eq '/v1/pulse') {
     my $db=load_db();
-    reply($c,200,{seq_bucket=>int($db->{seq}/10),seq=>$db->{seq},epoch=>1});
+    reply($c,200,{seq_bucket=>int($db->{seq}/10),seq=>$db->{seq},epoch=>1,version=>'1.2'});
     close $c; exit 0;
   }
   my $me;
@@ -63,7 +63,7 @@ while (my $c = $srv->accept) {
     my $db=load_db(); my $after=$q{after}//0; my $limit=$q{limit}//50; $limit=100 if $limit>100;
     my @msgs = grep { $_->{recipient} eq $me && $_->{seq}>$after } @{$db->{messages}};
     @msgs = @msgs[0..($limit-1)] if @msgs>$limit;
-    reply($c,200,{messages=>[map {{seq=>$_->{seq},from=>$_->{sender},body=>$_->{body},created_at=>$_->{created_at}}} @msgs]});
+    reply($c,200,{messages=>[map {{seq=>$_->{seq},from=>$_->{sender},body=>$_->{body},created_at=>$_->{created_at},body_sha256=>($_->{body_sha256}//'')}} @msgs]});
   } elsif ($method eq 'POST' && ($route eq '/v1/send' || $route eq '/v1/ack')) {
     my $data = eval { $json->decode($body) };
     if (!$data) { reply($c,400,{error=>'bad json'}); close $c; exit 0; }
@@ -85,7 +85,7 @@ while (my $c = $srv->accept) {
       }
       my $seq = ++$db->{seq};
       push @{$db->{messages}}, {seq=>$seq,sender=>$me,recipient=>$to,body=>$b,
-        idempotency_key=>$key,created_at=>time()};
+        idempotency_key=>$key,created_at=>time(),body_sha256=>sha256_hex($b)};
       save_db($db); audit('send',$me,"to=$to seq=$seq");
       reply($c,201,{seq=>$seq});
     } else {
