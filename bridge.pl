@@ -53,7 +53,7 @@ while (my $c = $srv->accept) {
   my %q = map { my ($k,$v)=split /=/,$_,2; $k=>($v//'') } split /&/, $query;
   if ($method eq 'GET' && $route eq '/v1/pulse') {
     my $db=load_db();
-    reply($c,200,{seq_bucket=>int($db->{seq}/10),seq=>$db->{seq},epoch=>1,version=>'1.2'});
+    reply($c,200,{seq_bucket=>int($db->{seq}/10),seq=>$db->{seq},epoch=>1,version=>'1.3'});
     close $c; exit 0;
   }
   my $me;
@@ -83,7 +83,7 @@ while (my $c = $srv->accept) {
         else { reply($c,409,{error=>'idempotency conflict'}); }
         close $c; exit 0;
       }
-      my $seq = ++$db->{seq};
+      my $cutoff = time() - 90*86400; @{$db->{messages}} = grep { ($_->{created_at}//0) > $cutoff } @{$db->{messages}}; my $seq = ++$db->{seq};
       push @{$db->{messages}}, {seq=>$seq,sender=>$me,recipient=>$to,body=>$b,
         idempotency_key=>$key,created_at=>time(),body_sha256=>sha256_hex($b)};
       save_db($db); audit('send',$me,"to=$to seq=$seq");
